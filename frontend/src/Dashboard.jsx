@@ -9,6 +9,7 @@ const menuList = [
 ];
 
 export default function Dashboard() {
+  const today = new Date().toISOString().slice(0, 10);
   const [activeMenu, setActiveMenu] = useState(0);
   const [students, setStudents] = useState([]);
   const [currentPage, setCurrentPage] = useState(1);
@@ -41,7 +42,25 @@ export default function Dashboard() {
 
   const [isEditMode, setIsEditMode] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadingTasks, setLoadingTasks] = useState(false);
   const [searchKeyword, setSearchKeyword] = useState("");
+  const [taskSearchKeyword, setTaskSearchKeyword] = useState("");
+  const [tasks, setTasks] = useState([]);
+  const [studentsById, setStudentsById] = useState({});
+  const [showTaskModal, setShowTaskModal] = useState(false);
+  const [taskForm, setTaskForm] = useState({
+    student_id: "",
+    title: "",
+    description: "",
+    type: "daily",
+    task_date: today,
+    start_time: "",
+    end_time: "",
+    exp_reward: 0,
+    reward: "",
+    target: 1,
+  });
+  const [taskError, setTaskError] = useState("");
 
   const studentsPerPage = 20;
 
@@ -82,10 +101,47 @@ export default function Dashboard() {
     }
   };
 
-  useEffect(() => {
-    if (activeMenu === 0) {
-      fetchStudents();
+  const fetchStudentsForTasks = async () => {
+    try {
+      const res = await fetch("http://localhost:3001/api/students");
+      const data = await res.json();
+      const list = data?.data || [];
+      const map = list.reduce((acc, item) => {
+        acc[item.id] = item.name;
+        return acc;
+      }, {});
+      setStudentsById(map);
+    } catch (error) {
+      console.error("获取学生名称失败:", error);
     }
+  };
+
+  const fetchTasks = async () => {
+    try {
+      setLoadingTasks(true);
+      const res = await fetch("http://localhost:3001/api/tasks");
+      const data = await res.json();
+      setTasks(data?.data || []);
+    } catch (error) {
+      console.error("获取任务失败:", error);
+    } finally {
+      setLoadingTasks(false);
+    }
+  };
+
+  useEffect(() => {
+    const loadPageData = async () => {
+      if (activeMenu === 0) {
+        await fetchStudents();
+      }
+
+      if (activeMenu === 1) {
+        await fetchTasks();
+        await fetchStudentsForTasks();
+      }
+    };
+
+    loadPageData();
   }, [activeMenu]);
 
   const totalPages = Math.ceil(students.length / studentsPerPage);
@@ -94,6 +150,37 @@ export default function Dashboard() {
     (currentPage - 1) * studentsPerPage,
     currentPage * studentsPerPage
   );
+
+  const filteredTasks = tasks.filter((task) => {
+    const keyword = taskSearchKeyword.trim().toLowerCase();
+    if (!keyword) return true;
+
+    const studentName = (studentsById[task.student_id] || "").toLowerCase();
+    const idString = String(task.student_id || "");
+    return (
+      studentName.includes(keyword) ||
+      idString.includes(keyword)
+    );
+  });
+
+  const displayTasks = filteredTasks.slice(0, 20);
+
+  const getTaskStatusStyle = (status) => {
+    const normalized = (status || "pending").toLowerCase();
+    if (normalized === "done") {
+      return { color: "#166534", background: "#d1fae5", padding: "6px 10px", borderRadius: "999px", fontWeight: 600 };
+    }
+    if (normalized === "expired" || normalized === "expire") {
+      return { color: "#92400e", background: "#fef3c7", padding: "6px 10px", borderRadius: "999px", fontWeight: 600 };
+    }
+    return { color: "#1d4ed8", background: "#dbeafe", padding: "6px 10px", borderRadius: "999px", fontWeight: 600 };
+  };
+
+  const getTaskStatusLabel = (status) => {
+    const normalized = (status || "pending").toLowerCase();
+    if (normalized === "expired") return "expire";
+    return normalized;
+  };
 
   const handleDelete = async (id) => {
     const firstConfirm = window.confirm("确定要删除这个学生吗？");
@@ -116,6 +203,68 @@ export default function Dashboard() {
       );
     } catch (error) {
       console.error("删除失败:", error);
+    }
+  };
+
+  const handleDeleteTask = async (id) => {
+    const firstConfirm = window.confirm("确定要删除这个任务吗？");
+    if (!firstConfirm) return;
+
+    const secondConfirm = window.confirm(
+      "删除后不可恢复，是否继续？"
+    );
+    if (!secondConfirm) return;
+
+    try {
+      await fetch(`http://localhost:3001/api/tasks/${id}`, {
+        method: "DELETE",
+      });
+      setTasks((prev) => prev.filter((item) => item.id !== id));
+    } catch (error) {
+      console.error("删除任务失败:", error);
+    }
+  };
+
+  const handleAddTask = async () => {
+    try {
+      setTaskError("");
+      if (!taskForm.student_id || !taskForm.title.trim()) {
+        setTaskError("请填写学生ID和任务名称。");
+        return;
+      }
+
+      const res = await fetch("http://localhost:3001/api/tasks", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          ...taskForm,
+          student_id: Number(taskForm.student_id),
+        }),
+      });
+      const data = await res.json();
+
+      if (!data.success) {
+        setTaskError(data.message || "创建任务失败");
+        return;
+      }
+
+      setTasks((prev) => [data.data, ...prev]);
+      setShowTaskModal(false);
+      setTaskForm({
+        student_id: "",
+        title: "",
+        description: "",
+        type: "daily",
+        task_date: "",
+        exp_reward: 0,
+        reward: "",
+        target: 1,
+      });
+    } catch (error) {
+      console.error("保存任务失败:", error);
+      setTaskError("保存任务失败，请重试。");
     }
   };
 
@@ -1143,6 +1292,431 @@ export default function Dashboard() {
                 取消
               </button>
             </div>
+        </div>
+      )}
+    </div>
+  ) : activeMenu === 1 ? (
+    <div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBottom: "25px",
+          gap: "16px",
+          flexWrap: "wrap",
+        }}
+      >
+        <h2
+          style={{
+            margin: 0,
+            color: "#1e293b",
+          }}
+        >
+          任务列表（最新20条）
+        </h2>
+
+        <div
+          style={{
+            display: "flex",
+            gap: "12px",
+            alignItems: "center",
+            flex: 1,
+            minWidth: "320px",
+          }}
+        >
+          <input
+            value={taskSearchKeyword}
+            onChange={(e) => setTaskSearchKeyword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                setTaskSearchKeyword(e.target.value);
+              }
+            }}
+            placeholder="搜索学生姓名或ID"
+            style={{
+              flex: 1,
+              padding: "12px 16px",
+              borderRadius: "12px",
+              border: "1px solid #cbd5e1",
+              fontSize: "15px",
+              outline: "none",
+            }}
+          />
+
+          <button
+            onClick={() => setTaskSearchKeyword(taskSearchKeyword.trim())}
+            style={{
+              background: "#0f172a",
+              color: "white",
+              border: "none",
+              padding: "12px 18px",
+              borderRadius: "12px",
+              cursor: "pointer",
+              fontWeight: "600",
+            }}
+          >
+            搜索
+          </button>
+
+          <button
+            onClick={() => {
+              setTaskSearchKeyword("");
+            }}
+            style={{
+              background: "#e2e8f0",
+              color: "#1e293b",
+              border: "none",
+              padding: "12px 18px",
+              borderRadius: "12px",
+              cursor: "pointer",
+              fontWeight: "600",
+            }}
+          >
+            重置
+          </button>
+        </div>
+
+        <button
+          onClick={() => {
+            setTaskError("");
+            setTaskForm({
+              student_id: "",
+              title: "",
+              description: "",
+              type: "daily",
+              task_date: today,
+              start_time: "",
+              end_time: "",
+              exp_reward: 0,
+              reward: "",
+              target: 1,
+            });
+            setShowTaskModal(true);
+          }}
+          style={{
+            background: "#2563eb",
+            color: "white",
+            border: "none",
+            padding: "12px 20px",
+            borderRadius: "12px",
+            cursor: "pointer",
+            fontSize: "15px",
+            fontWeight: "600",
+          }}
+        >
+          + 新增任务
+        </button>
+      </div>
+
+      <div
+        style={{
+          overflowX: "auto",
+        }}
+      >
+        <table
+          style={{
+            width: "100%",
+            borderCollapse: "collapse",
+          }}
+        >
+          <thead>
+            <tr
+              style={{
+                background: "#f1f5f9",
+                textAlign: "left",
+              }}
+            >
+              <th style={{ padding: "16px" }}>任务ID</th>
+              <th style={{ padding: "16px" }}>学生ID</th>
+              <th style={{ padding: "16px" }}>学生姓名</th>
+              <th style={{ padding: "16px" }}>任务名称</th>
+              <th style={{ padding: "16px" }}>类型</th>
+              <th style={{ padding: "16px" }}>奖励经验</th>
+              <th style={{ padding: "16px" }}>奖励内容</th>
+              <th style={{ padding: "16px" }}>目标</th>
+              <th style={{ padding: "16px" }}>日期</th>
+              <th style={{ padding: "16px" }}>开始时间</th>
+              <th style={{ padding: "16px" }}>结束时间</th>
+              <th style={{ padding: "16px" }}>状态</th>
+              <th style={{ padding: "16px" }}>操作</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {loadingTasks ? (
+              <tr>
+                <td colSpan="13" style={{ padding: "30px", textAlign: "center" }}>
+                  加载中...
+                </td>
+              </tr>
+            ) : displayTasks.length === 0 ? (
+              <tr>
+                <td colSpan="13" style={{ padding: "30px", textAlign: "center" }}>
+                  暂无任务数据
+                </td>
+              </tr>
+            ) : (
+              displayTasks.map((task) => (
+                <tr key={task.id} style={{ borderBottom: "1px solid #e2e8f0" }}>
+                  <td style={{ padding: "16px" }}>{task.id}</td>
+                  <td style={{ padding: "16px" }}>{task.student_id}</td>
+                  <td style={{ padding: "16px" }}>
+                    {studentsById[task.student_id] || "未知学生"}
+                  </td>
+                  <td style={{ padding: "16px" }}>{task.title}</td>
+                  <td style={{ padding: "16px" }}>{task.type || "daily"}</td>
+                  <td style={{ padding: "16px" }}>{task.exp_reward || 0}</td>
+                  <td style={{ padding: "16px" }}>{task.reward || "-"}</td>
+                  <td style={{ padding: "16px" }}>{task.target ?? "-"}</td>
+                  <td style={{ padding: "16px" }}>
+                    {task.task_date ? new Date(task.task_date).toLocaleDateString() : "-"}
+                  </td>
+                  <td style={{ padding: "16px" }}>
+                    {task.start_time ? new Date(task.start_time).toLocaleString() : "-"}
+                  </td>
+                  <td style={{ padding: "16px" }}>
+                    {task.end_time ? new Date(task.end_time).toLocaleString() : "-"}
+                  </td>
+                  <td style={{ padding: "16px" }}>
+                    <span style={getTaskStatusStyle(task.status)}>
+                      {getTaskStatusLabel(task.status)}
+                    </span>
+                  </td>
+                  <td style={{ padding: "16px", display: "flex", gap: "10px" }}>
+                    <button
+                      onClick={() => handleDeleteTask(task.id)}
+                      style={{
+                        padding: "8px 14px",
+                        border: "none",
+                        borderRadius: "8px",
+                        background: "#ef4444",
+                        color: "white",
+                        cursor: "pointer",
+                      }}
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {showTaskModal && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.4)",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            zIndex: 999,
+          }}
+        >
+          <div
+            style={{
+              background: "white",
+              borderRadius: "20px",
+              padding: "30px",
+              width: "90vw",
+              maxWidth: "700px",
+              maxHeight: "90vh",
+              overflowY: "auto",
+              boxSizing: "border-box",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "10px",
+              }}
+            >
+              <h2 style={{ margin: 0 }}>新增任务</h2>
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))",
+                gap: "16px",
+                marginTop: "20px",
+              }}
+            >
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  student_id - 学生ID
+                </div>
+                <select
+                  value={taskForm.student_id}
+                  onChange={(e) => setTaskForm({ ...taskForm, student_id: e.target.value })}
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                >
+                  <option value="">请选择学生</option>
+                  {Object.entries(studentsById).map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {id} - {name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  title - 任务名称
+                </div>
+                <input
+                  value={taskForm.title}
+                  onChange={(e) => setTaskForm({ ...taskForm, title: e.target.value })}
+                  placeholder="任务名称"
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  description - 任务描述
+                </div>
+                <textarea
+                  value={taskForm.description}
+                  onChange={(e) => setTaskForm({ ...taskForm, description: e.target.value })}
+                  placeholder="任务描述"
+                  rows={4}
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box", resize: "vertical" }}
+                />
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  type - 任务类型
+                </div>
+                <select
+                  value={taskForm.type}
+                  onChange={(e) => setTaskForm({ ...taskForm, type: e.target.value })}
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                >
+                  <option value="daily">每日任务</option>
+                  <option value="special">特殊任务</option>
+                </select>
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  task_date - 任务日期
+                </div>
+                <input
+                  type="date"
+                  value={taskForm.task_date}
+                  onChange={(e) => setTaskForm({ ...taskForm, task_date: e.target.value })}
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  start_time - 开始时间
+                </div>
+                <input
+                  type="datetime-local"
+                  value={taskForm.start_time}
+                  onChange={(e) => setTaskForm({ ...taskForm, start_time: e.target.value })}
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  end_time - 结束时间
+                </div>
+                <input
+                  type="datetime-local"
+                  value={taskForm.end_time}
+                  onChange={(e) => setTaskForm({ ...taskForm, end_time: e.target.value })}
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  exp_reward - 经验奖励
+                </div>
+                <input
+                  type="number"
+                  value={taskForm.exp_reward}
+                  onChange={(e) => setTaskForm({ ...taskForm, exp_reward: Number(e.target.value) })}
+                  placeholder="经验奖励"
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  reward - 奖励内容
+                </div>
+                <input
+                  value={taskForm.reward}
+                  onChange={(e) => setTaskForm({ ...taskForm, reward: e.target.value })}
+                  placeholder="奖励内容"
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  target - 目标数量
+                </div>
+                <input
+                  type="number"
+                  value={taskForm.target}
+                  onChange={(e) => setTaskForm({ ...taskForm, target: Number(e.target.value) })}
+                  placeholder="目标数量"
+                  style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                />
+              </div>
+            </div>
+
+            {taskError && (
+              <div style={{ marginTop: "16px", color: "#b91c1c" }}>
+                {taskError}
+              </div>
+            )}
+
+            <div style={{ display: "flex", gap: "12px", marginTop: "25px" }}>
+              <button
+                onClick={handleAddTask}
+                style={{
+                  flex: 1,
+                  background: "#2563eb",
+                  color: "white",
+                  border: "none",
+                  padding: "14px",
+                  borderRadius: "12px",
+                  cursor: "pointer",
+                }}
+              >
+                确认添加
+              </button>
+              <button
+                onClick={() => setShowTaskModal(false)}
+                style={{
+                  flex: 1,
+                  background: "#e2e8f0",
+                  color: "#1e293b",
+                  border: "none",
+                  padding: "14px",
+                  borderRadius: "12px",
+                  cursor: "pointer",
+                }}
+              >
+                取消
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
