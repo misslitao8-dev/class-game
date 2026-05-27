@@ -46,7 +46,48 @@ function safeParse(value, defaultValue) {
   }
 }
 
+/**
+ * 计算升级到指定等级所需的经验值
+ * 公式: EXP(level) = 100 + 20(level-1) + 5(level-1)²
+ */
+function expRequiredForLevel(level) {
+  const n = level - 1;
+  return 100 + 20 * n + 5 * n * n;
+}
+
+/**
+ * 根据总经验计算当前等级和下一级所需经验
+ */
+function calculateLevelInfo(totalExp) {
+  let currentLevel = 1;
+  let accumExp = 0;
+
+  // 不断累加经验，直到达到或超过总经验
+  while (true) {
+    const nextLevelExp = expRequiredForLevel(currentLevel);
+    if (accumExp + nextLevelExp > totalExp) {
+      break;
+    }
+    accumExp += nextLevelExp;
+    currentLevel += 1;
+  }
+
+  const nextLevelRequired = expRequiredForLevel(currentLevel);
+  const currentLevelExp = totalExp - accumExp;
+  const nextLevelExp = expRequiredForLevel(currentLevel + 1);
+
+  return {
+    level: currentLevel,
+    exp: totalExp,
+    currentLevelExp,    // 当前等级已获得的经验
+    nextLevelRequired,  // 升到下一等级需要的经验
+    nextLevelExp,       // 升到下下一等级需要的经验
+  };
+}
+
 function formatStudent(data) {
+  const levelInfo = calculateLevelInfo(data.exp || 0);
+
   return {
     id: data.id,
     name: data.name,
@@ -54,9 +95,10 @@ function formatStudent(data) {
     avatar: data.avatar,
     theme: data.theme,
 
-    level: data.level,
-    exp: data.exp,
-    max_exp: data.max_exp,
+    level: levelInfo.level,
+    exp: levelInfo.exp,
+    currentLevelExp: levelInfo.currentLevelExp,
+    nextLevelRequired: levelInfo.nextLevelRequired,
     score: data.score || 0,
 
     stats: safeParse(data.stats, {}),
@@ -558,7 +600,7 @@ app.put('/api/tasks/:id/complete', async (req, res) => {
       data: {
         task_id: task.id,
         exp_added: task.exp_reward,
-        student,
+        student: formatStudent(student),
       },
     });
 
