@@ -58,9 +58,24 @@ export default function Dashboard() {
     end_time: "",
     exp_reward: 0,
     reward: "",
+    reward_type: "exp",
+    reward_data: getDefaultRewardData("exp"),
     target: 1,
   });
   const [taskError, setTaskError] = useState("");
+
+  function getDefaultRewardData(type) {
+    switch (type) {
+      case "stats":
+        return { attribute: "chinese", value: 0 };
+      case "score":
+        return { value: 0 };
+      case "title":
+        return { title: "" };
+      default:
+        return {};
+    }
+  }
 
   const studentsPerPage = 20;
 
@@ -182,6 +197,19 @@ export default function Dashboard() {
     return normalized;
   };
 
+  const parseErrorResponse = async (res) => {
+    let errorMessage = `请求失败：${res.status} ${res.statusText}`;
+    try {
+      const data = await res.json();
+      if (data && data.message) {
+        errorMessage = data.message;
+      }
+    } catch {
+      // ignore JSON parse errors
+    }
+    return errorMessage;
+  };
+
   const handleDelete = async (id) => {
     const firstConfirm = window.confirm("确定要删除这个学生吗？");
 
@@ -243,8 +271,14 @@ export default function Dashboard() {
           student_id: Number(taskForm.student_id),
         }),
       });
-      const data = await res.json();
 
+      if (!res.ok) {
+        const errorMessage = await parseErrorResponse(res);
+        setTaskError(errorMessage);
+        return;
+      }
+
+      const data = await res.json();
       if (!data.success) {
         setTaskError(data.message || "创建任务失败");
         return;
@@ -260,6 +294,8 @@ export default function Dashboard() {
         task_date: "",
         exp_reward: 0,
         reward: "",
+        reward_type: "exp",
+        reward_data: { attribute: "chinese", value: 0 },
         target: 1,
       });
     } catch (error) {
@@ -1433,6 +1469,7 @@ export default function Dashboard() {
               <th style={{ padding: "16px" }}>任务名称</th>
               <th style={{ padding: "16px" }}>类型</th>
               <th style={{ padding: "16px" }}>奖励经验</th>
+              <th style={{ padding: "16px" }}>奖励类型</th>
               <th style={{ padding: "16px" }}>奖励内容</th>
               <th style={{ padding: "16px" }}>目标</th>
               <th style={{ padding: "16px" }}>日期</th>
@@ -1446,13 +1483,13 @@ export default function Dashboard() {
           <tbody>
             {loadingTasks ? (
               <tr>
-                <td colSpan="13" style={{ padding: "30px", textAlign: "center" }}>
+                <td colSpan="14" style={{ padding: "30px", textAlign: "center" }}>
                   加载中...
                 </td>
               </tr>
             ) : displayTasks.length === 0 ? (
               <tr>
-                <td colSpan="13" style={{ padding: "30px", textAlign: "center" }}>
+                <td colSpan="14" style={{ padding: "30px", textAlign: "center" }}>
                   暂无任务数据
                 </td>
               </tr>
@@ -1467,6 +1504,13 @@ export default function Dashboard() {
                   <td style={{ padding: "16px" }}>{task.title}</td>
                   <td style={{ padding: "16px" }}>{task.type || "daily"}</td>
                   <td style={{ padding: "16px" }}>{task.exp_reward || 0}</td>
+                  <td style={{ padding: "16px" }}>
+                    {task.reward_type === "exp" && "💰 经验"}
+                    {task.reward_type === "stats" && "📊 属性"}
+                    {task.reward_type === "score" && "⭐ 分数"}
+                    {task.reward_type === "title" && "🏅 称号"}
+                    {!task.reward_type && "-"}
+                  </td>
                   <td style={{ padding: "16px" }}>{task.reward || "-"}</td>
                   <td style={{ padding: "16px" }}>{task.target ?? "-"}</td>
                   <td style={{ padding: "16px" }}>
@@ -1678,6 +1722,119 @@ export default function Dashboard() {
                   style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
                 />
               </div>
+
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                  reward_type - 奖励类型
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))", gap: "10px" }}>
+                  {["exp", "stats", "score", "title"].map((type) => (
+                    <button
+                      key={type}
+                      onClick={() => setTaskForm({ ...taskForm, reward_type: type, reward_data: getDefaultRewardData(type) })}
+                      style={{
+                        padding: "12px",
+                        borderRadius: "8px",
+                        border: taskForm.reward_type === type ? "2px solid #2563eb" : "1px solid #cbd5e1",
+                        background: taskForm.reward_type === type ? "#dbeafe" : "#fff",
+                        cursor: "pointer",
+                        fontWeight: "600",
+                        color: taskForm.reward_type === type ? "#2563eb" : "#475569",
+                      }}
+                    >
+                      {type === "exp" && "💰 经验"}
+                      {type === "stats" && "📊 属性"}
+                      {type === "score" && "⭐ 分数"}
+                      {type === "title" && "🏅 称号"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {taskForm.reward_type === "stats" && (
+                <>
+                  <div>
+                    <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                      属性名称
+                    </div>
+                    <select
+                      value={taskForm.reward_data?.attribute || "chinese"}
+                      onChange={(e) =>
+                        setTaskForm({
+                          ...taskForm,
+                          reward_data: { ...taskForm.reward_data, attribute: e.target.value },
+                        })
+                      }
+                      style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                    >
+                      <option value="chinese">语文</option>
+                      <option value="math">数学</option>
+                      <option value="english">英语</option>
+                      <option value="stamina">耐力</option>
+                      <option value="discipline">纪律</option>
+                      <option value="speed">速度</option>
+                      <option value="charisma">魅力</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                      属性增加值
+                    </div>
+                    <input
+                      type="number"
+                      value={taskForm.reward_data?.value || 0}
+                      onChange={(e) =>
+                        setTaskForm({
+                          ...taskForm,
+                          reward_data: { ...taskForm.reward_data, value: Number(e.target.value) },
+                        })
+                      }
+                      placeholder="属性增加值"
+                      style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                    />
+                  </div>
+                </>
+              )}
+
+              {taskForm.reward_type === "score" && (
+                <div>
+                  <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                    分数奖励
+                  </div>
+                  <input
+                    type="number"
+                    value={taskForm.reward_data?.value || 0}
+                    onChange={(e) =>
+                      setTaskForm({
+                        ...taskForm,
+                        reward_data: { value: Number(e.target.value) },
+                      })
+                    }
+                    placeholder="分数奖励"
+                    style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                  />
+                </div>
+              )}
+
+              {taskForm.reward_type === "title" && (
+                <div>
+                  <div style={{ marginBottom: "6px", fontSize: "14px", fontWeight: "600", color: "#334155" }}>
+                    称号名称
+                  </div>
+                  <input
+                    value={taskForm.reward_data?.title || ""}
+                    onChange={(e) =>
+                      setTaskForm({
+                        ...taskForm,
+                        reward_data: { title: e.target.value },
+                      })
+                    }
+                    placeholder="称号名称"
+                    style={{ width: "100%", padding: "14px", borderRadius: "12px", border: "1px solid #cbd5e1", fontSize: "16px", boxSizing: "border-box" }}
+                  />
+                </div>
+              )}
             </div>
 
             {taskError && (

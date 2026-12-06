@@ -21,6 +21,20 @@ const dbPromise = open({
   driver: sqlite3.Database,
 });
 
+async function ensureTaskSchema() {
+  const db = await dbPromise;
+  const columns = await db.all(`PRAGMA table_info(tasks);`);
+  const names = columns.map((item) => item.name);
+
+  if (!names.includes('reward_type')) {
+    await db.run(`ALTER TABLE tasks ADD COLUMN reward_type TEXT DEFAULT 'exp'`);
+  }
+
+  if (!names.includes('reward_data')) {
+    await db.run(`ALTER TABLE tasks ADD COLUMN reward_data TEXT DEFAULT ''`);
+  }
+}
+
 async function refreshExpiredTasks() {
   const db = await dbPromise;
   await db.run(
@@ -44,6 +58,35 @@ function safeParse(value, defaultValue) {
   } catch {
     return defaultValue;
   }
+}
+
+function parseRewardData(value) {
+  const parsed = typeof value === 'string' ? safeParse(value, {}) : value || {};
+  return parsed && typeof parsed === 'object' ? parsed : {};
+}
+
+function getDefaultStats() {
+  return {
+    chinese: 0,
+    math: 0,
+    english: 0,
+    stamina: 0,
+    discipline: 0,
+    speed: 0,
+    charisma: 0,
+  };
+}
+
+function normalizeStats(value) {
+  const stats = safeParse(value, {});
+  const result = { ...getDefaultStats(), ...stats };
+
+  Object.keys(result).forEach((key) => {
+    const parsed = Number(result[key]);
+    result[key] = Number.isFinite(parsed) ? parsed : 0;
+  });
+
+  return result;
 }
 
 /**
@@ -101,7 +144,7 @@ function formatStudent(data) {
     nextLevelRequired: levelInfo.nextLevelRequired,
     score: data.score || 0,
 
-    stats: safeParse(data.stats, {}),
+    stats: normalizeStats(data.stats),
     buffs: safeParse(data.buffs, []),
   };
 }
@@ -488,6 +531,8 @@ app.post('/api/tasks', async (req, res) => {
       end_time,
       exp_reward,
       reward,
+      reward_type,
+      reward_data,
       target,
     } = req.body;
 
@@ -499,6 +544,49 @@ app.post('/api/tasks', async (req, res) => {
     }
 
     const validType = ['daily', 'special'].includes(type) ? type : 'daily';
+    const validRewardType = ['exp', 'stats', 'score', 'title'].includes(reward_type) ? reward_type : 'exp';
+    const parsedRewardData = parseRewardData(reward_data);
+
+    if (validRewardType === 'stats') {
+      if (
+        !parsedRewardData ||
+        typeof parsedRewardData.attribute !== 'string' ||
+        !parsedRewardData.attribute.trim() ||
+        parsedRewardData.value === undefined ||
+        Number.isNaN(Number(parsedRewardData.value))
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: '属性奖励类型需要指定 attribute 和 value，例如 {"attribute":"math","value":5}',
+        });
+      }
+      parsedRewardData.value = Number(parsedRewardData.value);
+    }
+
+    if (validRewardType === 'score') {
+      if (
+        parsedRewardData.value === undefined ||
+        Number.isNaN(Number(parsedRewardData.value))
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: '分数奖励类型需要指定 value，例如 {"value":10}',
+        });
+      }
+      parsedRewardData.value = Number(parsedRewardData.value);
+    }
+
+    if (validRewardType === 'title') {
+      if (
+        typeof parsedRewardData.title !== 'string' ||
+        !parsedRewardData.title.trim()
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: '称号奖励类型需要指定 title，例如 {"title":"勇者"}',
+        });
+      }
+    }
 
     const result = await db.run(
       `
@@ -512,9 +600,11 @@ app.post('/api/tasks', async (req, res) => {
         end_time,
         exp_reward,
         reward,
+        reward_type,
+        reward_data,
         target
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       [
         student_id,
@@ -526,6 +616,8 @@ app.post('/api/tasks', async (req, res) => {
         end_time || null,
         exp_reward || 0,
         reward || '',
+        validRewardType,
+        JSON.stringify(parsedRewardData),
         target || 1,
       ]
     );
@@ -548,7 +640,7 @@ app.post('/api/tasks', async (req, res) => {
 
     res.status(500).json({
       success: false,
-      message: '创建任务失败',
+      message: `创建任务失败：${error.message || '服务器内部错误'}`,
     });
   }
 });
@@ -584,9 +676,53 @@ app.put('/api/tasks/:id/complete', async (req, res) => {
       [req.params.id]
     );
 
+    const oldStudent = await db.get(
+      `SELECT * FROM students WHERE id = ?`,
+      [task.student_id]
+    );
+
+    const oldLevel = calculateLevelInfo(oldStudent.exp || 0).level;
+    let updatedData = {
+      name: oldStudent.name,
+      title: oldStudent.title,
+      avatar: oldStudent.avatar,
+      theme: oldStudent.theme,
+      level: oldLevel,
+      exp: oldStudent.exp || 0,
+      max_exp: oldStudent.max_exp || 100,
+      score: oldStudent.score || 0,
+      stats: normalizeStats(oldStudent.stats),
+      buffs: oldStudent.buffs || ''
+    };
+
+    const rewardType = task.reward_type || 'exp';
+    const rewardData = task.reward_data ? safeParse(task.reward_data, {}) : {};
+
+    const expGain = Number(task.exp_reward || 0);
+    updatedData.exp = (updatedData.exp || 0) + (Number.isFinite(expGain) ? expGain : 0);
+
+    if (rewardType === 'stats' && rewardData.attribute && rewardData.value !== undefined) {
+      updatedData.stats[rewardData.attribute] =
+        (updatedData.stats[rewardData.attribute] || 0) + Number(rewardData.value || 0);
+    } else if (rewardType === 'score' && rewardData.value !== undefined) {
+      updatedData.score = (updatedData.score || 0) + Number(rewardData.value || 0);
+    } else if (rewardType === 'title' && rewardData.title) {
+      updatedData.title = rewardData.title;
+    }
+
+    const newLevel = calculateLevelInfo(updatedData.exp).level;
+    updatedData.level = newLevel;
+
+    if (newLevel > oldLevel) {
+      const levelDiff = newLevel - oldLevel;
+      Object.keys(updatedData.stats).forEach((key) => {
+        updatedData.stats[key] = (updatedData.stats[key] || 0) + levelDiff;
+      });
+    }
+
     await db.run(
-      `UPDATE students SET exp = exp + ? WHERE id = ?`,
-      [task.exp_reward || 0, task.student_id]
+      `UPDATE students SET exp = ?, score = ?, title = ?, stats = ? WHERE id = ?`,
+      [updatedData.exp, updatedData.score, updatedData.title, JSON.stringify(updatedData.stats), task.student_id]
     );
 
     const student = await db.get(
@@ -599,7 +735,9 @@ app.put('/api/tasks/:id/complete', async (req, res) => {
       message: '完成成功',
       data: {
         task_id: task.id,
-        exp_added: task.exp_reward,
+        reward_type: rewardType,
+        old_level: oldLevel,
+        new_level: newLevel,
         student: formatStudent(student),
       },
     });
@@ -647,6 +785,7 @@ app.delete('/api/tasks/:id', async (req, res) => {
 
 (async () => {
   try {
+    await ensureTaskSchema();
     await refreshExpiredTasks();
 
     app.listen(PORT, () => {
